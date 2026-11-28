@@ -7,6 +7,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { createPool } from "../server/db.js";
 import { migrate } from "../server/migrate.js";
 import { createApp } from "../server/app.js";
+import { editablePlan } from "../shared/planning.js";
 import { emptyPlan } from "../shared/domain.js";
 const url = process.env.TEST_DATABASE_URL;
 if (!url || !new URL(url).pathname.endsWith("_test"))
@@ -567,4 +568,127 @@ test("cycle read grant returns the connected plan and the selected week's saved 
   assert.equal(snapshot.week.version, updated.version);
   assert.deepEqual(snapshot.week.state, updated.state);
   assert.deepEqual(snapshot.week.score, updated.score);
+});
+
+test("3-year MCP edits preserve linked goal identities, reject stale versions, and undo only the selected field", async (t) => {
+  const seed = emptyPlan();
+  seed.personalVision = "첫 문장\n둘째 문장";
+  seed.careerVision = "커리어 원문";
+  const plan = editablePlan(seed);
+  const original = plan.visionItems.personalVision;
+  plan.goals[0].visionLinks = original.map(({ id, text }) => ({
+    area: "personalVision",
+    itemId: id,
+    text,
+  }));
+  const draft = (
+    await call("post", "/cycles", {
+      title: "비전 검증",
+      startDate: "2026-10-12",
+      plan,
+    }).expect(201)
+  ).body;
+  const path = `/ai/cycles/${draft.id}`;
+  const readWeb = async () =>
+    (await call("get", `/cycles/${draft.id}`).expect(200)).body;
+  const client = await connectCycle(draft.id, "cycle:read three-year:write");
+  t.after(() => client.close());
+  assert.deepEqual(
+    (await client.listTools()).tools.map((tool) => tool.name).sort(),
+    ["read_cycle_plan", "read_long_vision", "update_three_year_vision"],
+  );
+  const read = async () =>
+    (await client.callTool({ name: "read_cycle_plan", arguments: {} }))
+      .structuredContent;
+  const save = (field, vision, version) =>
+    client.callTool({
+      name: "update_three_year_vision",
+      arguments: { field, vision, version },
+    });
+  await call("put", `${path}/permission`, { allowWrite: true }).expect(200);
+  assert.equal((await read()).allowThreeYearWrite, false);
+  assert.ok((await save("personalVision", "새 문장", draft.version)).isError);
+  await call("put", `${path}/permission`, { allowThreeYearWrite: true }).expect(
+    200,
+  );
+  assert.equal((await read()).allowThreeYearWrite, true);
+  const edited = (
+    await save("personalVision", "다듬은 첫 문장\n둘째 문장", draft.version)
+  ).structuredContent;
+  const fresh = await readWeb();
+  assert.equal(fresh.version, draft.version + 1);
+  assert.equal(fresh.plan.goals[0].visionLinks[0].text, "다듬은 첫 문장");
+  assert.equal(fresh.plan.visionItems.personalVision[0].id, original[0].id);
+  assert.equal(fresh.plan.careerVision, plan.careerVision);
+  const unchanged = (
+    await save("personalVision", fresh.plan.personalVision, fresh.version)
+  ).structuredContent;
+  assert.equal(unchanged.version, fresh.version);
+  assert.equal(unchanged.editId, null);
+  assert.ok((await save("careerVision", "낡은 제안", draft.version)).isError);
+  const removed = (await save("personalVision", "", fresh.version))
+    .structuredContent;
+  const career = (await save("careerVision", "커리어 새 문장", removed.version))
+    .structuredContent;
+  await call("post", `${path}/edits/${edited.editId}/undo`, {
+    version: career.version,
+  }).expect(409);
+  const undo = async (editId, version) =>
+    (
+      await call("post", `${path}/edits/${editId}/undo`, { version }).expect(
+        200,
+      )
+    ).body;
+  const restored = await undo(removed.editId, career.version);
+  assert.deepEqual(
+    restored.plan.visionItems.personalVision,
+    fresh.plan.visionItems.personalVision,
+  );
+  assert.deepEqual(restored.plan.goals, fresh.plan.goals);
+  assert.equal(restored.plan.careerVision, "커리어 새 문장");
+  const before = await undo(edited.editId, restored.version);
+  assert.deepEqual(before.plan.goals, plan.goals);
+  assert.deepEqual(before.plan.visionItems.personalVision, original);
+  await call("put", `${path}/permission`, {
+    allowThreeYearWrite: false,
+  }).expect(200);
+  assert.equal((await call("get", `${path}/context`)).body.allowWrite, true);
+  assert.ok((await save("careerVision", "반영 요청", before.version)).isError);
+  assert.equal((await readWeb()).version, before.version);
+});
+
+test("editing a legacy plan supplies valid rows for both 3-year visions", async (t) => {
+  const plan = emptyPlan();
+  delete plan.goals[0].visionLinks;
+  plan.careerVision = "기존 커리어";
+  const draft = (
+    await call("post", "/cycles", {
+      title: "이전 계획",
+      startDate: "2026-10-05",
+      plan,
+    }).expect(201)
+  ).body;
+  const client = await connectCycle(draft.id, "cycle:read three-year:write");
+  t.after(() => client.close());
+  await call("put", `/ai/cycles/${draft.id}/permission`, {
+    allowThreeYearWrite: true,
+  }).expect(200);
+  const saved = await client.callTool({
+    name: "update_three_year_vision",
+    arguments: {
+      field: "personalVision",
+      version: draft.version,
+      vision: "개인 생활",
+    },
+  });
+  assert.equal(saved.structuredContent.version, draft.version + 1);
+  const fresh = (await call("get", `/cycles/${draft.id}`)).body;
+  assert.equal(fresh.plan.visionItems.careerVision[0].text, "기존 커리어");
+  assert.deepEqual(fresh.plan.goals, plan.goals);
+  await call("put", `/cycles/${draft.id}`, {
+    title: fresh.title,
+    startDate: fresh.start_date,
+    plan: fresh.plan,
+    version: fresh.version,
+  }).expect(200);
 });

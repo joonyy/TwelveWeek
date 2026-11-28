@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { applyVisionItems, visionItems } from "../shared/vision-links.js";
 import { z } from "zod";
 import { transaction } from "./db.js";
 import { currentWeek, scoreWeek, weekStart } from "../shared/domain.js";
@@ -19,13 +21,22 @@ export function createVisionService({ pool, now = () => new Date() }) {
     if (!row) failAI(404, "주기를 찾을 수 없어요.");
     return row;
   };
-  const permission = async (db, cycleId) =>
+  const permissions = async (db, cycleId) =>
     (
       await db.query(
-        "SELECT allow_write FROM ai_vision_permissions WHERE cycle_id=$1",
+        'SELECT allow_write AS "allowWrite", allow_three_year_write AS "allowThreeYearWrite" FROM ai_vision_permissions WHERE cycle_id=$1',
         [cycleId],
       )
-    ).rows[0]?.allow_write || false;
+    ).rows[0] ?? { allowWrite: false, allowThreeYearWrite: false };
+  const permission = async (db, cycleId) =>
+    (await permissions(db, cycleId)).allowWrite;
+  const savePlan = async (db, cycleId, plan) =>
+    (
+      await db.query(
+        "UPDATE cycles SET plan=$1,version=version+1,updated_at=$2 WHERE id=$3 RETURNING *",
+        [JSON.stringify(plan), now(), cycleId],
+      )
+    ).rows[0];
   const write = async (
     db,
     {
@@ -33,12 +44,14 @@ export function createVisionService({ pool, now = () => new Date() }) {
       cycleId,
       version,
       vision,
+      field = "longVision",
       actor,
       conversationId = null,
       requirePermission = true,
     },
   ) => {
     z.string().max(6000).parse(vision);
+    z.enum(["longVision", "personalVision", "careerVision"]).parse(field);
     const cycle = await owned(db, profileId, cycleId, true);
     if (cycle.status === "complete")
       failAI(409, "마친 주기의 비전은 변경할 수 없어요.");
@@ -47,30 +60,39 @@ export function createVisionService({ pool, now = () => new Date() }) {
         409,
         "비전이나 계획이 변경됐어요. 최신 내용을 확인한 뒤 다시 반영해주세요.",
       );
-    if (requirePermission && !(await permission(db, cycleId)))
-      failAI(403, "장기비전 수정 권한이 없거나 철회됐어요.");
-    if (cycle.plan.longVision === vision) return { cycle, edit: null };
+    const isLong = field === "longVision";
+    if (requirePermission) {
+      const allowed = await permissions(db, cycleId);
+      if (!(isLong ? allowed.allowWrite : allowed.allowThreeYearWrite))
+        failAI(403, "해당 비전의 수정 권한이 없거나 철회됐어요.");
+    }
+    if (cycle.plan[field] === vision) return { cycle, edit: null };
+    const beforeItems = isLong
+      ? null
+      : visionItems(cycle.plan[field], cycle.plan.visionItems?.[field]);
+    const afterItems = isLong ? null : visionItems(vision, beforeItems);
+    const next = isLong
+      ? { ...cycle.plan, longVision: vision }
+      : applyVisionItems(cycle.plan, field, afterItems);
     const editId = randomUUID();
-    const changed = (
-      await db.query(
-        "UPDATE cycles SET plan=jsonb_set(plan,'{longVision}',to_jsonb($1::text)),version=version+1,updated_at=$2 WHERE id=$3 RETURNING *",
-        [vision, now(), cycleId],
-      )
-    ).rows[0];
+    const changed = await savePlan(db, cycleId, next);
     const edit = (
       await db.query(
-        "INSERT INTO ai_vision_edits(id,cycle_id,profile_id,conversation_id,actor,before_text,after_text,from_version,to_version,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",
+        "INSERT INTO ai_vision_edits(id,cycle_id,profile_id,conversation_id,actor,before_text,after_text,from_version,to_version,created_at,field,before_items,after_items) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *",
         [
           editId,
           cycleId,
           profileId,
           conversationId,
           actor,
-          cycle.plan.longVision,
+          cycle.plan[field],
           vision,
           cycle.version,
           changed.version,
           now(),
+          field,
+          beforeItems && JSON.stringify(beforeItems),
+          afterItems && JSON.stringify(afterItems),
         ],
       )
     ).rows[0];
@@ -82,7 +104,8 @@ export function createVisionService({ pool, now = () => new Date() }) {
         JSON.stringify({
           editId,
           actor,
-          before: cycle.plan.longVision,
+          field,
+          before: cycle.plan[field],
           after: vision,
           fromVersion: cycle.version,
         }),
@@ -94,18 +117,23 @@ export function createVisionService({ pool, now = () => new Date() }) {
     owned,
     permission,
     write,
-    async context(profileId, cycleId) {
+    async context(profileId, cycleId, includeThreeYear = false) {
       const cycle = await owned(pool, profileId, cycleId);
+      const { allowWrite, allowThreeYearWrite } = await permissions(
+        pool,
+        cycleId,
+      );
       return {
         cycleId,
         title: cycle.title,
         version: cycle.version,
         longVision: cycle.plan.longVision,
-        allowWrite: await permission(pool, cycleId),
+        allowWrite,
+        ...(includeThreeYear && { allowThreeYearWrite }),
         guidance: VISION_GUIDANCE,
       };
     },
-    async cyclePlan(profileId, cycleId, requestedWeek) {
+    async cyclePlan(profileId, cycleId, requestedWeek, hasThreeYearWrite) {
       return transaction(pool, async (db) => {
         await db.query(
           "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
@@ -146,22 +174,33 @@ export function createVisionService({ pool, now = () => new Date() }) {
           startDate: cycle.start_date,
           weekCount: cycle.week_count,
           currentWeek: current,
+          allowThreeYearWrite:
+            hasThreeYearWrite &&
+            cycle.status !== "complete" &&
+            (await permissions(db, cycleId)).allowThreeYearWrite,
           plan: cycle.plan,
           reflection: cycle.reflection,
           week,
         };
       });
     },
-    async grant(profileId, cycleId, allowWrite) {
+    async grant(profileId, cycleId, { allowWrite, allowThreeYearWrite }) {
       return transaction(pool, async (db) => {
         const cycle = await owned(db, profileId, cycleId, true);
-        if (allowWrite && cycle.status === "complete")
+        if ((allowWrite || allowThreeYearWrite) && cycle.status === "complete")
           failAI(409, "마친 주기에 수정 권한을 줄 수 없어요.");
-        await db.query(
-          "INSERT INTO ai_vision_permissions(cycle_id,allow_write,updated_at) VALUES($1,$2,$3) ON CONFLICT(cycle_id) DO UPDATE SET allow_write=$2,updated_at=$3",
-          [cycleId, allowWrite, now()],
-        );
-        return { allowWrite };
+        return (
+          await db.query(
+            `INSERT INTO ai_vision_permissions(cycle_id,allow_write,allow_three_year_write,updated_at)
+           VALUES($1,COALESCE($2,false),COALESCE($3,false),$4)
+           ON CONFLICT(cycle_id) DO UPDATE SET
+             allow_write=COALESCE($2,ai_vision_permissions.allow_write),
+             allow_three_year_write=COALESCE($3,ai_vision_permissions.allow_three_year_write),
+             updated_at=$4
+           RETURNING allow_write AS "allowWrite", allow_three_year_write AS "allowThreeYearWrite"`,
+            [cycleId, allowWrite, allowThreeYearWrite, now()],
+          )
+        ).rows[0];
       });
     },
     async edits(profileId, cycleId) {
@@ -190,18 +229,22 @@ export function createVisionService({ pool, now = () => new Date() }) {
           cycle.status === "complete" ||
           edit.undone_at ||
           cycle.version !== version ||
-          cycle.plan.longVision !== edit.after_text
+          cycle.plan[edit.field] !== edit.after_text ||
+          (edit.after_items &&
+            !isDeepStrictEqual(
+              cycle.plan.visionItems?.[edit.field],
+              edit.after_items,
+            ))
         )
           failAI(
             409,
             "이후 비전이 변경됐어요. 최신 수정부터 되돌리거나 내용을 직접 편집해주세요.",
           );
-        const changed = (
-          await db.query(
-            "UPDATE cycles SET plan=jsonb_set(plan,'{longVision}',to_jsonb($1::text)),version=version+1,updated_at=$2 WHERE id=$3 RETURNING *",
-            [edit.before_text, now(), cycleId],
-          )
-        ).rows[0];
+        const plan =
+          edit.field === "longVision"
+            ? { ...cycle.plan, longVision: edit.before_text }
+            : applyVisionItems(cycle.plan, edit.field, edit.before_items);
+        const changed = await savePlan(db, cycleId, plan);
         await db.query("UPDATE ai_vision_edits SET undone_at=$1 WHERE id=$2", [
           now(),
           editId,

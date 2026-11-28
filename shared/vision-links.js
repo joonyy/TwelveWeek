@@ -51,19 +51,35 @@ export function visionItems(value, previous = [], edit) {
 export function updateVision(plan, area, value, edit) {
   const previous = visionItems(plan[area], plan.visionItems?.[area]);
   const items = visionItems(value, previous, edit);
+  return applyVisionItems(plan, area, items);
+}
+
+export function applyVisionItems(plan, area, items) {
+  const value = items.map((item) => item.text).join("\n");
   const current = new Map(items.map((item) => [item.id, item.text]));
   return {
     ...plan,
     [area]: value,
-    visionItems: { ...plan.visionItems, [area]: items },
-    goals: plan.goals.map((goal) => ({
-      ...goal,
-      visionLinks: (goal.visionLinks ?? []).map((link) =>
-        link.area === area && current.get(link.itemId)?.trim()
-          ? { ...link, text: current.get(link.itemId) }
-          : link,
-      ),
-    })),
+    visionItems: Object.fromEntries(
+      VISION_AREAS.map(({ key }) => [
+        key,
+        key === area
+          ? items
+          : (plan.visionItems?.[key] ?? visionItems(plan[key])),
+      ]),
+    ),
+    goals: plan.goals.map((goal) =>
+      goal.visionLinks
+        ? {
+            ...goal,
+            visionLinks: goal.visionLinks.map((link) =>
+              link.area === area && current.get(link.itemId)?.trim()
+                ? { ...link, text: current.get(link.itemId) }
+                : link,
+            ),
+          }
+        : goal,
+    ),
   };
 }
 

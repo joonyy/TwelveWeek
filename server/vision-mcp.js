@@ -14,7 +14,12 @@ import { MAX_WEEK_COUNT } from "../shared/domain.js";
 import { failAI } from "./vision-service.js";
 const hash = (v) => createHash("sha256").update(v).digest("hex");
 const opaque = () => randomBytes(32).toString("base64url");
-const scopes = ["vision:read", "vision:write", "cycle:read"];
+const scopes = [
+  "vision:read",
+  "vision:write",
+  "cycle:read",
+  "three-year:write",
+];
 export function mountVisionMCP(
   app,
   { pool, now, service, webOrigin, rateLimits, env = process.env },
@@ -129,6 +134,8 @@ export function mountVisionMCP(
       !(
         requested.includes("vision:read") || requested.includes("cycle:read")
       ) ||
+      (requested.includes("three-year:write") &&
+        !requested.includes("cycle:read")) ||
       requested.some((s) => !scopes.includes(s))
     )
       failAI(400, "요청한 읽기·수정 권한을 확인해주세요.");
@@ -159,7 +166,10 @@ export function mountVisionMCP(
       req.profile.id,
       z.uuid().parse(cycleId),
     );
-    if (input.scope.includes("vision:write") && cycle.status === "complete")
+    if (
+      input.scope.split(" ").some((s) => s.endsWith(":write")) &&
+      cycle.status === "complete"
+    )
       failAI(409, "마친 주기에는 수정 권한을 연결할 수 없어요.");
     const code = opaque();
     await pool.query("DELETE FROM ai_oauth_codes WHERE expires_at<$1", [now()]);
@@ -335,7 +345,7 @@ export function mountVisionMCP(
       { name: "TwelveWeek", version: "1.1.0" },
       {
         instructions:
-          "연결된 주기만 다룬다. read_cycle_plan이 제공되면 계획, 목표, 전술, 선택한 주의 실제 배치를 함께 확인할 수 있다. 주차 state가 null이면 실행 기록이 생성되기 전이다. 장기비전을 다듬을 때는 read_long_vision으로 지침과 최신 version을 읽고, 사용자가 저장을 요청한 내용만 반영한다.",
+          "연결된 주기만 다룬다. read_cycle_plan이 제공되면 계획, 목표, 전술, 선택한 주의 실제 배치를 함께 확인할 수 있다. 주차 state가 null이면 실행 기록이 생성되기 전이다. 장기비전을 다듬을 때는 read_long_vision으로 지침과 최신 version을 읽고, 사용자가 저장을 요청한 내용만 반영한다. 3년 비전은 read_cycle_plan에서 개인 생활과 커리어를 함께 살펴보고, 바꾸기로 한 영역만 최신 version으로 저장한다.",
       },
     );
     const result = (output) => ({
@@ -398,7 +408,12 @@ export function mountVisionMCP(
           },
         },
         execute(({ week }) =>
-          service.cyclePlan(auth.profile_id, auth.cycle_id, week),
+          service.cyclePlan(
+            auth.profile_id,
+            auth.cycle_id,
+            week,
+            granted.includes("three-year:write"),
+          ),
         ),
       );
     if (granted.includes("vision:write"))
@@ -418,6 +433,41 @@ export function mountVisionMCP(
             openWorldHint: false,
           },
         },
+        execute(async ({ version, vision }) => {
+          const { cycle, edit } = await service.apply({
+            version,
+            vision,
+            field: "longVision",
+            profileId: auth.profile_id,
+            cycleId: auth.cycle_id,
+            actor: "mcp",
+          });
+          return {
+            cycleId: cycle.id,
+            version: cycle.version,
+            longVision: cycle.plan.longVision,
+            editId: edit?.id || null,
+          };
+        }),
+      );
+    if (granted.includes("three-year:write"))
+      server.registerTool(
+        "update_three_year_vision",
+        {
+          title: "3년 비전 수정",
+          description:
+            "사용자가 저장을 요청한 개인 생활(personalVision) 또는 커리어(careerVision) 한 영역의 전체 본문을 반영한다. read_cycle_plan의 최신 version이 필요하다.",
+          inputSchema: {
+            version: z.number().int().min(0),
+            field: z.enum(["personalVision", "careerVision"]),
+            vision: z.string().max(6000),
+          },
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: false,
+            openWorldHint: false,
+          },
+        },
         execute(async (input) => {
           const { cycle, edit } = await service.apply({
             ...input,
@@ -428,8 +478,9 @@ export function mountVisionMCP(
           return {
             cycleId: cycle.id,
             version: cycle.version,
-            longVision: cycle.plan.longVision,
-            editId: edit?.id || null,
+            field: input.field,
+            vision: cycle.plan[input.field],
+            editId: edit?.id ?? null,
           };
         }),
       );

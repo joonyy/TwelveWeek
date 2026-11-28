@@ -12,6 +12,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { api } from "./api.js";
+import { VISION_AREAS } from "../../shared/vision-links.js";
 import { selectedExportChats } from "../../shared/vision-ai.js";
 import { MarkdownContent } from "./MarkdownContent.jsx";
 import "./vision-ai.css";
@@ -455,37 +456,32 @@ export function VisionAssistant({ cycle, dirty, onSave, onRemote }) {
               보내기
             </button>
           </form>
-          <label className="ai-permission">
-            <input
-              type="checkbox"
-              aria-label="AI의 장기비전 직접 수정 허용"
-              checked={context?.allowWrite || false}
-              disabled={pending || dirty || cycle.status === "complete"}
-              onChange={(e) => {
-                const allowWrite = e.target.checked;
-                const before = context?.allowWrite || false;
-                setContext((c) => ({ ...c, allowWrite }));
-                void perform(async () => {
-                  try {
+          {[
+            ["allowWrite", "AI의 장기비전 직접 수정 허용"],
+            ["allowThreeYearWrite", "외부 AI의 3년 비전 직접 수정 허용"],
+          ].map(([key, label]) => (
+            <label className="ai-permission" key={key}>
+              <input
+                type="checkbox"
+                aria-label={label}
+                checked={context?.[key] || false}
+                disabled={
+                  !context || pending || dirty || cycle.status === "complete"
+                }
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  void perform(async () => {
                     const result = await api(`${prefix}/permission`, {
                       method: "PUT",
-                      body: { allowWrite },
+                      body: { [key]: checked },
                     });
                     setContext((c) => ({ ...c, ...result }));
-                  } catch (e) {
-                    setContext((c) => ({ ...c, allowWrite: before }));
-                    throw e;
-                  }
-                });
-              }}
-            />
-            <span>
-              AI의 장기비전 직접 수정 허용
-              <small>
-                이 주기의 장기비전만. 언제든 철회하고 되돌릴 수 있어요.
-              </small>
-            </span>
-          </label>
+                  });
+                }}
+              />
+              <span>{label}</span>
+            </label>
+          ))}
         </>
       )}
       {tab === "connect" && (
@@ -786,7 +782,12 @@ export function VisionAssistant({ cycle, dirty, onSave, onRemote }) {
           {edits.map((e) => (
             <article key={e.id}>
               <small>
-                {e.actor} · {new Date(e.created_at).toLocaleString("ko-KR")}
+                {e.field === "longVision" || !e.field
+                  ? "장기비전"
+                  : "3년 비전 · " +
+                    VISION_AREAS.find((area) => area.key === e.field)
+                      ?.label}{" "}
+                · {e.actor} · {new Date(e.created_at).toLocaleString("ko-KR")}
               </small>
               <details>
                 <summary>수정 전후 보기</summary>
@@ -802,7 +803,7 @@ export function VisionAssistant({ cycle, dirty, onSave, onRemote }) {
                   pending ||
                   dirty ||
                   !!e.undone_at ||
-                  cycle.plan.longVision !== e.after_text ||
+                  cycle.plan[e.field ?? "longVision"] !== e.after_text ||
                   cycle.status === "complete"
                 }
                 onClick={() =>
@@ -879,8 +880,10 @@ export function AIConnectionConsent({ request, onCancel }) {
           <p className="ai-note">
             장기비전 읽기
             {preview.scopes.includes("vision:write") && " · 장기비전 수정 도구"}
+            {preview.scopes.includes("three-year:write") &&
+              " · 3년 비전 수정 도구"}
             <br />
-            직접 수정은 해당 주기의 AI 수정 허용을 켰을 때만 가능해요.
+            직접 수정은 해당 주기에서 각 비전의 수정 허용을 켰을 때 가능해요.
             {preview.scopes.includes("cycle:read")
               ? "전체 계획과 회고, 목표·전술, 주간 배치·실행 기록·점수를 읽을 수 있어요."
               : "목표·전술·점수 접근은 포함하지 않아요."}

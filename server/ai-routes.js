@@ -95,15 +95,19 @@ export function mountAIRoutes(
   });
   const prefix = "/api/ai/cycles/:cycleId";
   app.get(`${prefix}/context`, async (req, res) =>
-    res.json(await service.context(actor(req), req.params.cycleId)),
+    res.json(await service.context(actor(req), req.params.cycleId, true)),
   );
   app.put(`${prefix}/permission`, async (req, res) =>
     res.json(
       await service.grant(
         actor(req),
         req.params.cycleId,
-        z.object({ allowWrite: z.boolean() }).strict().parse(req.body)
-          .allowWrite,
+        z
+          .union([
+            z.object({ allowWrite: z.boolean() }).strict(),
+            z.object({ allowThreeYearWrite: z.boolean() }).strict(),
+          ])
+          .parse(req.body),
       ),
     ),
   );
