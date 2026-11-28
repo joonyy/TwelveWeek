@@ -859,8 +859,8 @@ export function AIConnectionConsent({ request, onCancel }) {
       {preview && (
         <>
           <p>
-            <strong>{preview.name}</strong>에 선택한 주기의 장기비전 접근을
-            허용합니다.
+            <strong>{preview.name}</strong>에 아래 범위로 선택한 주기를
+            연결합니다.
           </p>
           <label className="field">
             <span>연결할 실행 주기</span>
@@ -881,7 +881,9 @@ export function AIConnectionConsent({ request, onCancel }) {
             {preview.scopes.includes("vision:write") && " · 장기비전 수정 도구"}
             <br />
             직접 수정은 해당 주기의 AI 수정 허용을 켰을 때만 가능해요.
-            목표·전술·점수 접근은 포함하지 않아요.
+            {preview.scopes.includes("cycle:read")
+              ? "전체 계획과 회고, 목표·전술, 주간 배치·실행 기록·점수를 읽을 수 있어요."
+              : "목표·전술·점수 접근은 포함하지 않아요."}
           </p>
           <p className="muted">
             연결 후 돌아갈 서비스: {preview.redirectOrigin}

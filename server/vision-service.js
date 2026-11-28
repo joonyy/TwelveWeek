@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { transaction } from "./db.js";
+import { currentWeek, scoreWeek, weekStart } from "../shared/domain.js";
+import { modelWeekFor } from "../shared/planning.js";
 import { VISION_GUIDANCE } from "../shared/vision-ai.js";
 export const failAI = (status, message) => {
   throw Object.assign(new Error(message), { status });
@@ -102,6 +104,53 @@ export function createVisionService({ pool, now = () => new Date() }) {
         allowWrite: await permission(pool, cycleId),
         guidance: VISION_GUIDANCE,
       };
+    },
+    async cyclePlan(profileId, cycleId, requestedWeek) {
+      return transaction(pool, async (db) => {
+        await db.query(
+          "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        );
+        const cycle = await owned(db, profileId, cycleId);
+        const todayWeek = currentWeek(
+          cycle.start_date,
+          now(),
+          cycle.week_count,
+        );
+        const current =
+          todayWeek >= 1 && todayWeek <= cycle.week_count ? todayWeek : null;
+        const number = requestedWeek ?? current;
+        if (number != null && (number < 1 || number > cycle.week_count))
+          failAI(400, "이 주기에 포함된 주차를 선택해주세요.");
+
+        let week = null;
+        if (number != null) {
+          const { rows } = await db.query(
+            "SELECT state,version FROM weeks WHERE cycle_id=$1 AND number=$2",
+            [cycleId, number],
+          );
+          const saved = rows[0];
+          week = {
+            number,
+            start: weekStart(cycle.start_date, number),
+            modelWeek: modelWeekFor(cycle.plan, number),
+            version: saved?.version ?? null,
+            state: saved?.state ?? null,
+            score: saved ? scoreWeek(saved.state) : null,
+          };
+        }
+        return {
+          cycleId,
+          title: cycle.title,
+          status: cycle.status,
+          version: cycle.version,
+          startDate: cycle.start_date,
+          weekCount: cycle.week_count,
+          currentWeek: current,
+          plan: cycle.plan,
+          reflection: cycle.reflection,
+          week,
+        };
+      });
     },
     async grant(profileId, cycleId, allowWrite) {
       return transaction(pool, async (db) => {

@@ -10,10 +10,11 @@ import { rateLimit } from "express-rate-limit";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { transaction } from "./db.js";
+import { MAX_WEEK_COUNT } from "../shared/domain.js";
 import { failAI } from "./vision-service.js";
 const hash = (v) => createHash("sha256").update(v).digest("hex");
 const opaque = () => randomBytes(32).toString("base64url");
-const scopes = ["vision:read", "vision:write"];
+const scopes = ["vision:read", "vision:write", "cycle:read"];
 export function mountVisionMCP(
   app,
   { pool, now, service, webOrigin, rateLimits, env = process.env },
@@ -60,7 +61,7 @@ export function mountVisionMCP(
     resource,
     authorization_servers: [base],
     scopes_supported: scopes,
-    resource_name: "TwelveWeek 장기비전",
+    resource_name: "TwelveWeek",
   };
   app.get(
     [
@@ -125,10 +126,12 @@ export function mountVisionMCP(
       failAI(400, "등록된 AI 연결 요청이 아니에요.");
     const requested = input.scope.split(" ").filter(Boolean);
     if (
-      !requested.includes("vision:read") ||
+      !(
+        requested.includes("vision:read") || requested.includes("cycle:read")
+      ) ||
       requested.some((s) => !scopes.includes(s))
     )
-      failAI(400, "장기비전 읽기·수정 권한만 연결할 수 있어요.");
+      failAI(400, "요청한 읽기·수정 권한을 확인해주세요.");
     return { input, client };
   };
   app.get("/oauth/authorize", async (req, res) => {
@@ -329,10 +332,10 @@ export function mountVisionMCP(
         )
         .json({ error: "unauthorized" });
     const server = new McpServer(
-      { name: "TwelveWeek Vision", version: "1.0.0" },
+      { name: "TwelveWeek", version: "1.1.0" },
       {
         instructions:
-          "장기비전만 지원한다. 먼저 read_long_vision으로 현재 비전, 지침, version, 수정 허용 여부를 읽는다. 직접 수정은 사용자 요청과 앱의 수정 권한이 모두 있을 때만 한다. 부분 수정 도구로 기간/목표/점수는 수정할 수 없다.",
+          "연결된 주기만 다룬다. read_cycle_plan이 제공되면 계획, 목표, 전술, 선택한 주의 실제 배치를 함께 확인할 수 있다. 주차 state가 null이면 실행 기록이 생성되기 전이다. 장기비전을 다듬을 때는 read_long_vision으로 지침과 최신 version을 읽고, 사용자가 저장을 요청한 내용만 반영한다.",
       },
     );
     const result = (output) => ({
@@ -377,7 +380,28 @@ export function mountVisionMCP(
       },
       execute(() => service.context(auth.profile_id, auth.cycle_id)),
     );
-    if (auth.scope.split(" ").includes("vision:write"))
+    const granted = auth.scope.split(" ");
+    if (granted.includes("cycle:read"))
+      server.registerTool(
+        "read_cycle_plan",
+        {
+          title: "주기 계획과 주간 실행 읽기",
+          description:
+            "연결된 주기의 전체 계획과 회고, 한 주의 저장된 실행·배치·점수를 읽는다. week 생략 시 현재 평가 주차를 사용하며 주기 밖에서는 주차를 지정할 수 있다.",
+          inputSchema: {
+            week: z.number().int().min(1).max(MAX_WEEK_COUNT).optional(),
+          },
+          annotations: {
+            readOnlyHint: true,
+            destructiveHint: false,
+            openWorldHint: false,
+          },
+        },
+        execute(({ week }) =>
+          service.cyclePlan(auth.profile_id, auth.cycle_id, week),
+        ),
+      );
+    if (granted.includes("vision:write"))
       server.registerTool(
         "update_long_vision",
         {

@@ -467,3 +467,104 @@ test("real MCP SDK handshake, scoped tools, permission, live updates and revoke"
     .expect(400);
   await client.close();
 });
+
+async function connectCycle(cycleId, scope) {
+  const redirect = "https://example.com/callback";
+  const resource = "http://127.0.0.1:4111/mcp";
+  const verifier = randomBytes(32).toString("base64url");
+  const clientId = (
+    await request(app)
+      .post("/oauth/register")
+      .send({
+        client_name: "주기 계획 테스트",
+        redirect_uris: [redirect],
+      })
+      .expect(201)
+  ).body.client_id;
+  const approval = await call("post", "/ai/oauth/approve", {
+    cycleId,
+    client_id: clientId,
+    redirect_uri: redirect,
+    response_type: "code",
+    code_challenge_method: "S256",
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    scope,
+    resource,
+  }).expect(200);
+  const tokens = await request(app)
+    .post("/oauth/token")
+    .type("form")
+    .send({
+      grant_type: "authorization_code",
+      client_id: clientId,
+      redirect_uri: redirect,
+      code: new URL(approval.body.redirect).searchParams.get("code"),
+      code_verifier: verifier,
+      resource,
+    })
+    .expect(200);
+  if (!server) {
+    server = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+  }
+  const client = new Client({ name: "cycle-test", version: "1" });
+  await client.connect(
+    new StreamableHTTPClientTransport(
+      new URL(`http://127.0.0.1:${server.address().port}/mcp`),
+      {
+        requestInit: {
+          headers: { Authorization: `Bearer ${tokens.body.access_token}` },
+        },
+      },
+    ),
+  );
+  return client;
+}
+
+test("cycle read grant returns the connected plan and the selected week's saved execution", async (t) => {
+  const plan = emptyPlan(2);
+  plan.goals[0].title = "보강 준비";
+  Object.assign(plan.goals[0].tactics[0], {
+    title: "자료 준비",
+    condition: "첫 문제 고르기",
+  });
+  const draft = (
+    await call("post", "/cycles", {
+      title: "주간 계획",
+      startDate: "2026-10-05",
+      weekCount: 2,
+      plan,
+    }).expect(201)
+  ).body;
+  const client = await connectCycle(draft.id, "cycle:read");
+  t.after(() => client.close());
+  const names = (await client.listTools()).tools
+    .map((tool) => tool.name)
+    .sort();
+  assert.deepEqual(names, ["read_cycle_plan", "read_long_vision"]);
+  const read = (args = {}) =>
+    client.callTool({ name: "read_cycle_plan", arguments: args });
+  const initial = (await read()).structuredContent;
+  assert.equal(initial.cycleId, draft.id);
+  assert.equal(initial.currentWeek, 1);
+  assert.equal(initial.week.state, null);
+  assert.deepEqual(initial.plan, draft.plan);
+  assert.ok((await read({ week: 3 })).isError);
+  await call("post", `/cycles/${draft.id}/start`, {
+    version: draft.version,
+  }).expect(200);
+  const path = `/cycles/${draft.id}/weeks/2`;
+  const week = (await call("get", path)).body;
+  const occurrence = week.state.occurrences[0];
+  await call("put", `${path}/occurrences/${occurrence.id}/schedule`, {
+    version: week.version,
+    date: "2026-10-15",
+    time: "13:30",
+    minutes: 45,
+  }).expect(200);
+  const updated = (await call("get", path)).body;
+  const snapshot = (await read({ week: 2 })).structuredContent;
+  assert.equal(snapshot.week.version, updated.version);
+  assert.deepEqual(snapshot.week.state, updated.state);
+  assert.deepEqual(snapshot.week.score, updated.score);
+});
