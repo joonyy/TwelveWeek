@@ -470,12 +470,19 @@ export function VisionAssistant({ cycle, dirty, onSave, onRemote }) {
                 }
                 onChange={(event) => {
                   const checked = event.target.checked;
+                  const before = context[key];
+                  setContext((c) => ({ ...c, [key]: checked }));
                   void perform(async () => {
-                    const result = await api(`${prefix}/permission`, {
-                      method: "PUT",
-                      body: { [key]: checked },
-                    });
-                    setContext((c) => ({ ...c, ...result }));
+                    try {
+                      const result = await api(`${prefix}/permission`, {
+                        method: "PUT",
+                        body: { [key]: checked },
+                      });
+                      setContext((c) => ({ ...c, ...result }));
+                    } catch (error) {
+                      setContext((c) => ({ ...c, [key]: before }));
+                      throw error;
+                    }
                   });
                 }}
               />

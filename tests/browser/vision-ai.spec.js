@@ -1,3 +1,6 @@
+import { createHash, randomBytes } from "node:crypto";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { test, expect } from "@playwright/test";
 
 test("slow vision polling stays single-flight and ignores results after the panel closes", async ({
@@ -207,56 +210,144 @@ test("external AI edits do not overwrite an unsaved local vision", async ({
   await expect(vision).toHaveValue("외부 AI에서 저장한 비전");
 });
 
-test("external MCP OAuth shows the actual client and selected-cycle permissions", async ({
-  page,
-}, testInfo) => {
-  await page.goto("/");
-  await page
-    .getByLabel("새 유저 이름")
-    .fill(`AI 연결 승인 사용자 ${testInfo.repeatEachIndex}`);
-  await page.getByLabel("새 유저 비밀번호").fill("test-password");
-  await page.getByRole("button", { name: "나의 공간 만들기" }).click();
-  await page.getByRole("button", { name: "첫 12주 작성하기" }).click();
-  await page.getByRole("button", { name: "비전부터 작성하기" }).click();
-  const c = await page.request.post("http://127.0.0.1:4111/oauth/register", {
-    data: {
-      client_name: "내 외부 AI",
-      redirect_uris: ["https://example.com/callback"],
+for (const extended of [false, true]) {
+  test(
+    extended
+      ? "external MCP vision edit reaches the planner and can be undone in the browser"
+      : "external MCP OAuth shows the actual client and selected-cycle permissions",
+    async ({ page }, testInfo) => {
+      await page.goto("/");
+      await page
+        .getByLabel("새 유저 이름")
+        .fill(`AI 연결 승인 ${extended} ${testInfo.repeatEachIndex}`);
+      await page.getByLabel("새 유저 비밀번호").fill("test-password");
+      await page.getByRole("button", { name: "나의 공간 만들기" }).click();
+      await page.getByRole("button", { name: "첫 12주 작성하기" }).click();
+      await page.getByRole("button", { name: "비전부터 작성하기" }).click();
+      const verifier = randomBytes(32).toString("base64url");
+      if (extended) {
+        await page.getByRole("button", { name: "AI와 비전 다듬기" }).click();
+        await page.getByLabel("외부 AI의 3년 비전 직접 수정 허용").check();
+        await expect(
+          page.getByLabel("AI의 장기비전 직접 수정 허용"),
+        ).not.toBeChecked();
+      }
+      const c = await page.request.post(
+        "http://127.0.0.1:4111/oauth/register",
+        {
+          data: {
+            client_name: "내 외부 AI",
+            redirect_uris: ["https://example.com/callback"],
+          },
+        },
+      );
+      const client = await c.json();
+      const params = new URLSearchParams({
+        client_id: client.client_id,
+        redirect_uri: "https://example.com/callback",
+        response_type: "code",
+        code_challenge: createHash("sha256")
+          .update(verifier)
+          .digest("base64url"),
+        code_challenge_method: "S256",
+        scope: extended
+          ? "cycle:read three-year:write"
+          : "vision:read vision:write",
+        resource: "http://127.0.0.1:4111/mcp",
+        state: "my-state",
+      });
+      const r = await page.request.get(
+        `http://127.0.0.1:4111/oauth/authorize?${params}`,
+        { maxRedirects: 0 },
+      );
+      expect(r.status()).toBe(302);
+      await page.goto(r.headers().location);
+      await expect(
+        page.getByRole("heading", { name: "외부 AI에 비전 연결" }),
+      ).toBeVisible();
+      await expect(page.getByText("내 외부 AI", { exact: true })).toBeVisible();
+      await expect(page.getByLabel("연결할 실행 주기")).toContainText(
+        "나의 첫 12주",
+      );
+      await expect(
+        page.getByText(
+          extended
+            ? "3년 비전 수정 도구"
+            : "목표·전술·점수 접근은 포함하지 않아요.",
+          { exact: false },
+        ),
+      ).toBeVisible();
+      await page.route("https://example.com/callback?**", (route) =>
+        route.fulfill({ body: "Test callback" }),
+      );
+      await page.getByRole("button", { name: "이 주기 연결 허용" }).click();
+      await page.waitForURL("https://example.com/callback?**");
+      const callback = new URL(page.url());
+      expect(callback.searchParams.get("state")).toBe("my-state");
+      expect(callback.searchParams.get("code")).toHaveLength(43);
+      if (!extended) return;
+      const tokens = await page.request.post(
+        "http://127.0.0.1:4111/oauth/token",
+        {
+          form: {
+            grant_type: "authorization_code",
+            client_id: client.client_id,
+            redirect_uri: params.get("redirect_uri"),
+            resource: params.get("resource"),
+            code: callback.searchParams.get("code"),
+            code_verifier: verifier,
+          },
+        },
+      );
+      expect(tokens.ok()).toBe(true);
+      const { access_token } = await tokens.json();
+      const mcp = new Client({ name: "test-chat", version: "1" });
+      try {
+        await mcp.connect(
+          new StreamableHTTPClientTransport(new URL(params.get("resource")), {
+            requestInit: {
+              headers: { Authorization: `Bearer ${access_token}` },
+            },
+          }),
+        );
+        const { structuredContent: cyclePlan } = await mcp.callTool({
+          name: "read_cycle_plan",
+          arguments: {},
+        });
+        expect(cyclePlan.allowThreeYearWrite).toBe(true);
+        const { structuredContent: saved } = await mcp.callTool({
+          name: "update_three_year_vision",
+          arguments: {
+            field: "personalVision",
+            version: cyclePlan.version,
+            vision: "수업을 준비할 여유가 있는 생활",
+          },
+        });
+        expect(saved.version).toBe(cyclePlan.version + 1);
+        await page.goto("/");
+        await page
+          .getByRole("button", { name: /비전과 계획 이어 쓰기/ })
+          .click();
+        const personal = page.getByRole("textbox", {
+          name: "개인 생활의 비전 1",
+          exact: true,
+        });
+        await expect(personal).toHaveValue(saved.vision);
+        await page.getByRole("button", { name: "AI와 비전 다듬기" }).click();
+        await page.getByRole("tab", { name: "수정 이력" }).click();
+        await expect(
+          page.getByText("3년 비전 · 개인 생활", { exact: false }),
+        ).toBeVisible();
+        await page.getByRole("button", { name: "이 수정 되돌리기" }).click();
+        await expect(personal).toHaveValue("");
+        const restored = await mcp.callTool({
+          name: "read_cycle_plan",
+          arguments: {},
+        });
+        expect(restored.structuredContent.plan.personalVision).toBe("");
+      } finally {
+        await mcp.close();
+      }
     },
-  });
-  const client = await c.json();
-  const params = new URLSearchParams({
-    client_id: client.client_id,
-    redirect_uri: "https://example.com/callback",
-    response_type: "code",
-    code_challenge: "x".repeat(43),
-    code_challenge_method: "S256",
-    scope: "vision:read vision:write",
-    resource: "http://127.0.0.1:4111/mcp",
-    state: "my-state",
-  });
-  const r = await page.request.get(
-    `http://127.0.0.1:4111/oauth/authorize?${params}`,
-    { maxRedirects: 0 },
   );
-  expect(r.status()).toBe(302);
-  await page.goto(r.headers().location);
-  await expect(
-    page.getByRole("heading", { name: "외부 AI에 비전 연결" }),
-  ).toBeVisible();
-  await expect(page.getByText("내 외부 AI", { exact: true })).toBeVisible();
-  await expect(page.getByLabel("연결할 실행 주기")).toContainText(
-    "나의 첫 12주",
-  );
-  await expect(
-    page.getByText("목표·전술·점수 접근은 포함하지 않아요.", { exact: false }),
-  ).toBeVisible();
-  await page.route("https://example.com/callback?**", (route) =>
-    route.fulfill({ body: "Test callback" }),
-  );
-  await page.getByRole("button", { name: "이 주기 연결 허용" }).click();
-  await page.waitForURL("https://example.com/callback?**");
-  const callback = new URL(page.url());
-  expect(callback.searchParams.get("state")).toBe("my-state");
-  expect(callback.searchParams.get("code")).toHaveLength(43);
-});
+}
