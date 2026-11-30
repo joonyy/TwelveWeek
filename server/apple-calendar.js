@@ -70,7 +70,12 @@ export async function appleFetch(input, init = {}) {
 
 // CalDAV expand returns concrete recurrence instances. Never treat an unexpanded
 // recurrence, invalid timezone or truncated response as an empty/free calendar.
-export function parseAppleEvents(objects, calendar, range) {
+export function parseAppleEvents(
+  objects,
+  calendar,
+  range,
+  { descriptionForTitle } = {},
+) {
   const output = [];
   for (const object of objects) {
     if (typeof object.data !== "string")
@@ -111,12 +116,16 @@ export function parseAppleEvents(objects, calendar, range) {
         event.uid,
         c.getFirstPropertyValue("recurrence-id")?.toString() || "single",
       ]);
+      const title = (event.summary || "제목 없는 일정").slice(0, 6000);
       output.push({
         id,
         uid: event.uid,
         calendarId: calendar.id,
         calendarName: calendar.name,
-        title: (event.summary || "제목 없는 일정").slice(0, 6000),
+        title,
+        ...(event.startDate.isDate && title.trim() === descriptionForTitle
+          ? { description: (event.description || "").slice(0, 6000) }
+          : {}),
         start: start.toISOString(),
         end: end.toISOString(),
         allDay: event.startDate.isDate,
@@ -186,7 +195,7 @@ export function createAppleCalendarProvider() {
           ({ id, name, readOnly }) => ({ id, name, readOnly }),
         ),
       ),
-    snapshot: (credentials, ids, range) =>
+    snapshot: (credentials, ids, range, options) =>
       safe(async () => {
         const { client, calendars } = await session(credentials);
         const selected = ids.map((id) => calendars.find((c) => c.id === id));
@@ -203,7 +212,7 @@ export function createAppleCalendarProvider() {
             expand: true,
             urlFilter: () => true,
           });
-          events.push(...parseAppleEvents(objects, c, range));
+          events.push(...parseAppleEvents(objects, c, range, options));
           if (events.length > 3000)
             throw calendarError(
               502,

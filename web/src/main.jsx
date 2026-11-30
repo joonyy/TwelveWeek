@@ -6,7 +6,6 @@ import React, {
   lazy,
   Suspense,
 } from "react";
-import { createRoot } from "react-dom/client";
 import {
   ArrowUpRight,
   ArrowRight,
@@ -32,6 +31,7 @@ import {
 import { api, token } from "./api.js";
 import {
   activateSession,
+  currentSessionProfileId,
   rememberedSession,
   selectAnotherProfile,
   forgetCurrentSession,
@@ -265,7 +265,7 @@ function Modal({ title, children, onClose, className = "" }) {
   );
 }
 
-function App() {
+export default function App() {
   const navigationEpoch = useRef(0);
   const [profile, setProfile] = useState(null),
     [ready, setReady] = useState(false),
@@ -346,6 +346,10 @@ function App() {
           }
         });
       } else clearNavigation();
+      if (location.pathname === "/today" && currentSessionProfileId()) {
+        location.replace("/today");
+        return;
+      }
       setReady(true);
     })();
   }, []);
@@ -432,6 +436,12 @@ function App() {
                 </div>
               </div>
               <nav>
+                <button
+                  onClick={() => location.assign("/today" + location.hash)}
+                >
+                  <CalendarDays size={18} />
+                  오늘
+                </button>
                 <button
                   className={!cycle ? "selected" : ""}
                   onClick={() =>
@@ -533,7 +543,14 @@ function App() {
             </div>
           )}
           {!profile ? (
-            <Entry onLogin={setProfile} run={run} busy={busy} />
+            <Entry
+              onLogin={(loggedIn) => {
+                if (location.pathname === "/today") location.replace("/today");
+                else setProfile(loggedIn);
+              }}
+              run={run}
+              busy={busy}
+            />
           ) : aiAuthorization ? (
             <AIConnectionConsent
               request={aiAuthorization}
@@ -4245,5 +4262,3 @@ function RestWeek({ cycle, setCycle, run, busy, notify, onDirty }) {
     </>
   );
 }
-
-createRoot(document.getElementById("root")).render(<App />);

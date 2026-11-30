@@ -116,6 +116,45 @@ test("iCloud credentials are encrypted, owned and never returned", async () => {
     other,
   ).expect(404);
 });
+test("calendar today reads the chosen calendar with no cycle and no external writes", async () => {
+  const path = "/calendar/apple/today?calendar=study";
+  const note = {
+    id: "note",
+    calendarId: "study",
+    title: "오늘 준비",
+    start: "2026-10-06T15:00:00.000Z",
+    end: "2026-10-07T15:00:00.000Z",
+    allDay: true,
+    description:
+      "점심 · 카레 2인분\n비공개 메모: 이 줄은 반환하지 않는다\n기상 후 첫 행동 · 연습곡 틀기",
+  };
+  await call("get", path, null, "").expect(401);
+  await call("get", path, null, other).expect(200, {
+    date: "2026-10-07",
+    status: "disconnected",
+  });
+  await call("get", "/calendar/apple/today").expect(400);
+  mock.state.events.push(note);
+  try {
+    const result = await call("get", path)
+      .expect(200)
+      .expect("cache-control", "no-store");
+    assert.deepEqual(result.body, {
+      date: "2026-10-07",
+      status: "found",
+      fields: { lunch: "카레 2인분", firstAction: "연습곡 틀기" },
+      syncedAt: "2026-10-07T03:00:00.000Z",
+    });
+    assert.equal(
+      (await call("get", "/calendar/apple/today?calendar=work").expect(200))
+        .body.status,
+      "missing",
+    );
+    assert.equal(mock.state.calls, 0);
+  } finally {
+    mock.state.events.pop();
+  }
+});
 test("read and preview have no external writes; reviewed create/link apply once and preserve drafts", async () => {
   const context = (
     await call("post", `/calendar/cycles/${cycle.id}/context`, input()).expect(

@@ -1,3 +1,5 @@
+import { writeTodayCache } from "./today-storage.js";
+
 const rememberedKey = "twelve.remembered-sessions";
 const activeKey = "twelve.token";
 const tabKey = "twelve.tab-token";
@@ -38,6 +40,12 @@ export function currentToken() {
     : null;
 }
 
+export function currentSessionProfileId(token = currentToken()) {
+  return Object.entries(remembered()).find(
+    ([, entry]) => entry.token === token,
+  )?.[0];
+}
+
 export function rememberedSession(profileId) {
   return remembered()[profileId] ?? null;
 }
@@ -67,8 +75,12 @@ export function forgetCurrentSession(profileId) {
   const current = currentToken();
   const saved = remembered();
   const cached = profileId ? saved[profileId]?.token : null;
+  if (profileId) writeTodayCache(profileId, null);
   for (const [id, entry] of Object.entries(saved))
-    if (id === profileId || entry.token === current) delete saved[id];
+    if (id === profileId || entry.token === current) {
+      if (id !== profileId) writeTodayCache(id, null);
+      delete saved[id];
+    }
   if (Object.keys(saved).length)
     localStorage.setItem(rememberedKey, JSON.stringify(saved));
   else localStorage.removeItem(rememberedKey);
@@ -78,6 +90,7 @@ export function forgetCurrentSession(profileId) {
 }
 
 export function forgetRememberedSession(profileId) {
+  writeTodayCache(profileId, null);
   const saved = remembered();
   const cached = saved[profileId]?.token;
   delete saved[profileId];

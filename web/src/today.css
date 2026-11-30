@@ -1,0 +1,119 @@
+body:has(.today-page) {
+  margin: 0;
+  background: #f6f7f2;
+  color: #173d31;
+  font:
+    15px/1.6 system-ui,
+    sans-serif;
+}
+
+.today-page {
+  box-sizing: border-box;
+  width: min(100%, 580px);
+  margin: auto;
+  padding: 28px 20px 40px;
+  overflow-wrap: anywhere;
+}
+
+.today-page header,
+.today-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.today-page h1 {
+  margin: 0;
+  font-size: 2rem;
+}
+
+.today-page h2 {
+  margin: 0 0 4px;
+  font-size: 1rem;
+}
+
+.today-page p {
+  margin: 0;
+}
+
+.today-page header p,
+.today-controls span,
+.today-guide {
+  color: #55655e;
+}
+
+.today-items {
+  display: grid;
+  gap: 12px;
+  margin: 22px 0 12px;
+}
+
+.today-items section,
+.today-settings {
+  padding: 16px;
+  border: 1px solid #dce5db;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.today-page button,
+.today-page header a {
+  border: 1px solid #d5e1d4;
+  border-radius: 8px;
+  background: #fff;
+  color: #173d31;
+  font: inherit;
+  padding: 8px 12px;
+  min-height: 44px;
+  box-sizing: border-box;
+  text-decoration: none;
+}
+
+.today-page button {
+  cursor: pointer;
+}
+
+.today-page button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.today-settings,
+.today-guide,
+.today-page [role="status"],
+.today-page [role="alert"] {
+  margin-top: 12px;
+}
+
+.today-page [role="alert"] {
+  color: #922d25;
+}
+
+.today-settings form,
+.today-settings label {
+  display: grid;
+  gap: 8px;
+}
+
+.today-settings form {
+  gap: 12px;
+}
+
+.today-settings input,
+.today-settings select {
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  font: inherit;
+  box-sizing: border-box;
+}
+
+.today-guide p {
+  padding-top: 8px;
+}
+
+.today-guide summary {
+  cursor: pointer;
+}
