@@ -16,6 +16,12 @@ import {
   placementConflicts,
 } from "../shared/calendar-plan.js";
 import { dateSchema } from "./schema.js";
+import {
+  calendarDate,
+  readTodayEvent,
+  todayCalendarRange,
+  todayEventTitle,
+} from "../shared/calendar-today.js";
 
 const baseInput = z.object({
   version: z.number().int().min(0),
@@ -128,13 +134,14 @@ export function mountCalendarRoutes(
         legacyHeaders: false,
       }),
     );
-  const connection = async (db, req, lock = false) => {
+  const connection = async (db, req, lock = false, optional = false) => {
     const row = (
       await db.query(
         `SELECT * FROM calendar_connections WHERE profile_id=$1${lock ? " FOR UPDATE" : ""}`,
         [req.profile.id],
       )
     ).rows[0];
+    if (optional && !row) return null;
     if (!row) fail(409, "먼저 iCloud 캘린더를 연결해주세요.");
     if (!canConnect())
       fail(503, "캘린더 연결을 위한 서버 암호화 설정이 필요해요.");
@@ -196,6 +203,26 @@ export function mountCalendarRoutes(
   app.get("/api/calendar/apple/calendars", async (req, res) => {
     const { credentials } = await connection(pool, req);
     res.json(await provider.calendars(credentials));
+  });
+  app.get("/api/calendar/apple/today", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const calendarId = z.string().min(1).max(100).parse(req.query.calendar);
+    const date = calendarDate(now());
+    const account = await connection(pool, req, false, true);
+    if (!account) return res.json({ date, status: "disconnected" });
+
+    const range = todayCalendarRange(date);
+    const snapshot = await provider.snapshot(
+      account.credentials,
+      [calendarId],
+      range,
+      { descriptionForTitle: todayEventTitle },
+    );
+    res.json({
+      date,
+      syncedAt: now().toISOString(),
+      ...readTodayEvent(snapshot.events, range),
+    });
   });
   async function context(db, req, input, lock = false) {
     const c = await owned(db, req, lock);
