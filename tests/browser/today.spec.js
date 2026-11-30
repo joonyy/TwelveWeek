@@ -39,6 +39,14 @@ test("mobile Today opens from the home page after setup and keeps the last read 
   ).toBe(true);
   await page.screenshot({ path: "test-results/today-mobile.png" });
 
+  await page.getByRole("link", { name: "12주 계획" }).click();
+  await expect(
+    page.getByRole("button", { name: "첫 12주 작성하기" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "오늘", exact: true }).click();
+  await expect(page.getByText(firstSnapshot.fields.firstAction)).toBeVisible();
+  await expect(page.getByText(/마지막 확인/)).toBeVisible();
+
   await page.unroute(endpoint);
   let release;
   const pending = new Promise((resolve) => {

@@ -437,9 +437,7 @@ export default function App() {
               </div>
               <nav>
                 <button
-                  onClick={() =>
-                    navigate(() => location.assign("/today" + location.hash))
-                  }
+                  onClick={() => location.assign("/today" + location.hash)}
                 >
                   <CalendarDays size={18} />
                   오늘
