@@ -1,3 +1,4 @@
+import Reminders from "./Reminders.jsx";
 import React, {
   useEffect,
   useState,
@@ -926,6 +927,7 @@ function AccountSettings({ profile, run, busy, onClose, notify, onDeleted }) {
       <p>
         <strong>{profile.name}</strong>님의 계정
       </p>
+      <Reminders />
       <section aria-label="비밀번호 재설정">
         <h3>비밀번호 재설정</h3>
         <form onSubmit={save}>
@@ -3662,6 +3664,7 @@ function ExecutionContent({ cycle, setCycle, run, busy, notify, onDirty }) {
             <>
               <Guide ids={["measure", "ownership"]} />
               <WritingGuide step="review" weekCount={weekCount} />
+              <Reminders key={prefix} week={number} cycleId={cycle.id} refreshWeek={async () => apply(await api(prefix))} />
               <section className="panel">
                 <header className="section-heading">
                   <div>
