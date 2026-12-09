@@ -781,10 +781,17 @@ test("daily clock unplaces daily time without removing the required date, protec
   await page
     .getByRole("button", { name: "일일 기록 완료", exact: true })
     .click();
+  const completedArc = wheel.getByRole("img", {
+    name: "일일 기록 · 11:00 · 60분 완료",
+    exact: true,
+  });
+  await expect(completedArc).toBeVisible();
   const completed = await f.getWeek();
-  await wheel
-    .getByRole("img", { name: "일일 기록 · 11:00 · 60분 완료", exact: true })
-    .dblclick();
+  expect(
+    completed.state.occurrences.find((o) => o.requiredDate === "2026-10-07")
+      ?.completed,
+  ).toBe(true);
+  await completedArc.dblclick();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(
     wheel.getByRole("button", { name: "시간 배치 해제", exact: true }),
