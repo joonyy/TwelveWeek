@@ -162,6 +162,32 @@ final class SyncTests: XCTestCase {
       XCTAssertEqual(restored.count, 2)
       let emptyArchive = try await read(archive.calendarIdentifier)
       XCTAssertTrue(emptyArchive.isEmpty)
+
+      // Let EventKit supply the timestamp as it does for a normal check.
+      let next = try XCTUnwrap(restored.first(where: { $0.title.hasSuffix("2회차") }))
+      let before = Date().addingTimeInterval(-1)
+      next.isCompleted = true
+      try store.save(next, commit: true)
+      let phoneItems = try await read(active.calendarIdentifier)
+      let original = try XCTUnwrap(phoneItems.first(where: { $0.title.hasSuffix("2회차") })?.completionDate)
+      XCTAssertGreaterThanOrEqual(original, before)
+      XCTAssertLessThanOrEqual(original, Date().addingTimeInterval(1))
+      _ = try await app.synchronize()
+      let checkedAt = originalTimestamp(original)
+      let afterCheck = try await loadWeek()
+      if let accepted = afterCheck.state.occurrences.last?.executedAt {
+        XCTAssertEqual(accepted, checkedAt)
+      } else {
+        var settings = req
+        settings.url = base.appendingPathComponent("api/reminders/settings")
+        struct Settings: Decodable {
+          struct Review: Decodable { let checked_at: String? }
+          let reviews: [Review]
+        }
+        let (data, _) = try await URLSession.shared.data(for: settings)
+        let held = try JSONDecoder().decode(Settings.self, from: data)
+        XCTAssertEqual(held.reviews.compactMap(\.checked_at), [checkedAt])
+      }
     #else
       throw XCTSkip("Uses disposable simulator lists and a loopback test server")
     #endif
