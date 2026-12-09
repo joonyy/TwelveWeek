@@ -31,7 +31,7 @@ export default function Reminders({ week, cycleId, refreshWeek }) {
     setBusy(true);
     setMessage("");
     try {
-      const result = await job();
+      const result = await job?.();
       setSettings(await api(path));
       setMessage(result || "");
     } catch (e) {
@@ -175,8 +175,8 @@ export default function Reminders({ week, cycleId, refreshWeek }) {
         </div>
       ))}
       {message && <p role="status">{message}</p>}
-      {!settings && (
-        <button disabled={busy} onClick={() => change(async () => {})}>
+      {(!cycleId || !settings) && (
+        <button disabled={busy} onClick={() => change()}>
           연결 상태 확인
         </button>
       )}

@@ -3664,7 +3664,19 @@ function ExecutionContent({ cycle, setCycle, run, busy, notify, onDirty }) {
             <>
               <Guide ids={["measure", "ownership"]} />
               <WritingGuide step="review" weekCount={weekCount} />
-              <Reminders key={prefix} week={number} cycleId={cycle.id} refreshWeek={async () => apply(await api(prefix))} />
+              <Reminders
+                key={prefix}
+                week={number}
+                cycleId={cycle.id}
+                refreshWeek={async () => {
+                  const updated = await api(prefix);
+                  setWeek((current) =>
+                    current?.cycle_id === updated.cycle_id &&
+                    current.number === updated.number &&
+                    current.version <= updated.version ? updated : current
+                  );
+                }}
+              />
               <section className="panel">
                 <header className="section-heading">
                   <div>
