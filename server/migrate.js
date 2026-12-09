@@ -21,6 +21,7 @@ export async function migrate(
       "007_profile_password",
       "008_three_year_vision",
       "009_reminders",
+      "010_reminder_exports",
     ]) {
       const existing = await db.query(
         "SELECT 1 FROM schema_migrations WHERE name=$1",

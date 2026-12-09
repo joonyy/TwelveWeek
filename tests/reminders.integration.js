@@ -104,6 +104,37 @@ test("Apple Reminders pairing, offline observations, scope, conflicts and recove
   });
   const correct = "2026-12-09T02:30:00+09:00",
     late = "2026-12-09T07:10:00+09:00";
+  const outsider = (
+    await req("post", "/profiles", null, {
+      name: "other-" + randomUUID().slice(0, 8),
+      password,
+    }).expect(201)
+  ).body;
+  const otherSession = (
+    await req("post", "/sessions", null, {
+      profileId: outsider.id,
+      password,
+    }).expect(200)
+  ).body.token;
+  const otherCode = (
+    await req("post", root + "/settings/code", otherSession, {}).expect(200)
+  ).body.code;
+  const otherDevice = (
+    await req("post", root + "/pair", null, { code: otherCode }).expect(200)
+  ).body.token;
+  const foreign = (
+    await req("post", root + "/sync", otherDevice, {
+      run: randomUUID(),
+      items: [obs(a, correct)],
+    }).expect(200)
+  ).body;
+  assert.deepEqual(foreign.items, []);
+  assert.deepEqual(foreign.results, []);
+  assert.equal(
+    (await pool.query("SELECT version FROM weeks WHERE cycle_id=$1", [cycle]))
+      .rows[0].version,
+    0,
+  );
   run = randomUUID();
   const observations = [obs(a, correct), obs(b, late)];
   const canceled = await sync(run, [], [obs(c, correct)]).expect(200);
@@ -189,6 +220,51 @@ test("Apple Reminders pairing, offline observations, scope, conflicts and recove
   ).body.items.find((i) => i.id === c.id);
   assert.ok(overdue.archive);
   assert.equal(overdue.date, null);
+  await ack(run).expect(200);
+  // A Monday pre-04:00 check uploaded after the new week starts keeps Sunday's score.
+  const sunday = {
+    id: "sun",
+    tacticId: "dance",
+    date: "2026-12-13",
+    time: "02:30",
+    completed: false,
+  };
+  const lastWeek = (await load()).state;
+  lastWeek.occurrences.push(sunday, { ...sunday, id: "sun-late" });
+  await pool.query("UPDATE weeks SET state=$2 WHERE cycle_id=$1", [
+    cycle,
+    JSON.stringify(lastWeek),
+  ]);
+  at = new Date("2026-12-14T03:59:59+09:00");
+  run = randomUUID();
+  const issued = (await sync(run).expect(200)).body.items.filter(
+    (p) => p.date === "2026-12-14",
+  );
+  assert.equal(issued.length, 2);
+  await ack(
+    run,
+    issued.map((p) => p.id),
+  ).expect(200);
+  at = new Date("2026-12-14T07:00:00+09:00");
+  run = randomUUID();
+  const delayed = await sync(run, [
+    obs(issued[0], "2026-12-14T03:59:59+09:00"),
+    obs(issued[1], "2026-12-14T04:00:00+09:00"),
+  ]).expect(200);
+  assert.deepEqual(
+    delayed.body.results.map((r) => r.result),
+    ["applied", "review"],
+  );
+  const latest = (await req("get", root + "/settings", session).expect(200))
+    .body.reviews;
+  assert.equal(latest.length, 1);
+  assert.equal(latest[0].planned_date, "2026-12-13");
+  await req(
+    "post",
+    root + "/settings/reviews/" + latest[0].id + "/" + latest[0].key,
+    otherSession,
+    { action: "dismiss" },
+  ).expect(404);
   await req("delete", root + "/settings/device", session).expect(204);
   await sync(run).expect(401);
 });

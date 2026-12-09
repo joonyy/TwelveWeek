@@ -29,7 +29,7 @@ export function reminderPlan(week, item, tactic, binding, today, active) {
   const id = binding.id;
   const label =
     item && tactic
-      ? (tactic.title.trim() || tactic.condition.trim() || "실행") +
+      ? (tactic.title?.trim() || tactic.condition?.trim() || "실행") +
         " · " +
         occurrenceLabel(item, week.state.occurrences)
       : "";
