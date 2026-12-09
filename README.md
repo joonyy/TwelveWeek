@@ -7,6 +7,8 @@ React/Vite 프론트, Express API, PostgreSQL DB를 사용한다. 배포 대상�
 
 실제 사용: **https://twelveweek-joonyy.onrender.com**. 2026-10-28 Render + Aiven 배포와 기존 기록 이전을 완료했다. 운영 기록과 개발용 로컬 DB는 자동 동기화되지 않는다. 접속 방법·백업·배포 검증은 [운영 배포 기록](docs/DEPLOYMENT.md)을 따른다.
 
+아이폰의 미리 알림에서 주간 실행 회차를 체크할 수 있다. [연결 앱 설치와 단축어 자동화 설정](docs/APPLE_REMINDERS.md)
+
 ## 로컬 실행
 
 Node.js 22.12 이상, npm, 실행 중인 Docker가 필요하다.
