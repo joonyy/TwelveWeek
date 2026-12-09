@@ -73,24 +73,28 @@ async function loadPlan(db, profile, today, at) {
     for (const week of weeks) {
       const tactics = new Map(week.state.tactics.map((t) => [t.id, t]));
       const items = new Map(week.state.occurrences.map((o) => [o.id, o]));
-      if (week.number === n) {
-        const emit = week.state.occurrences.filter(
-          (o) =>
-            eligibleReminder(o, tactics.get(o.tacticId)) &&
-            addDays(o.date, 1) >= today,
+      const exportable = new Set(
+        week.number === n
+          ? week.state.occurrences
+              .filter(
+                (o) =>
+                  eligibleReminder(o, tactics.get(o.tacticId)) &&
+                  addDays(o.date, 1) >= today,
+              )
+              .map((o) => o.id)
+          : [],
+      );
+      if (exportable.size)
+        await db.query(
+          "INSERT INTO reminder_bindings(id,profile_id,cycle_id,week,occurrence_id) SELECT x.id,$1,$2,$3,x.oid FROM unnest($4::uuid[],$5::text[]) x(id,oid) ON CONFLICT(cycle_id,week,occurrence_id) DO NOTHING",
+          [
+            profile,
+            cycle.id,
+            n,
+            Array.from(exportable, () => randomUUID()),
+            [...exportable],
+          ],
         );
-        if (emit.length)
-          await db.query(
-            "INSERT INTO reminder_bindings(id,profile_id,cycle_id,week,occurrence_id) SELECT x.id,$1,$2,$3,x.oid FROM unnest($4::uuid[],$5::text[]) x(id,oid) ON CONFLICT(cycle_id,week,occurrence_id) DO NOTHING",
-            [
-              profile,
-              cycle.id,
-              n,
-              emit.map(() => randomUUID()),
-              emit.map((o) => o.id),
-            ],
-          );
-      }
       for (const binding of (
         await db.query(
           "SELECT * FROM reminder_bindings WHERE cycle_id=$1 AND week=$2",
@@ -123,6 +127,7 @@ async function loadPlan(db, profile, today, at) {
           tactic,
           displayItem,
           displayWeek,
+          canCreate: exportable.has(binding.occurrence_id),
         });
       }
     }
@@ -282,7 +287,7 @@ export function mountReminderDevices(app, { pool, now, rateLimits }) {
           r.cycle.status === "active" && !!r.item,
         );
         if (pending.has(b.id) || seen.get(b.id) > 1) continue;
-        if (!seen.has(b.id) && (b.materialized || p.archive)) continue;
+        if (!seen.has(b.id) && (b.materialized || !r.canCreate)) continue;
         items.push(p);
       }
       if (items.length) {

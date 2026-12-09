@@ -265,6 +265,12 @@ test("Apple Reminders pairing, offline observations, scope, conflicts and recove
     otherSession,
     { action: "dismiss" },
   ).expect(404);
+  // Restoring a missing current list must not recreate completed reminders from previous weeks.
+  await ack(run).expect(200);
+  await req("post", root + "/settings/restore", session, {}).expect(200);
+  run = randomUUID();
+  assert.deepEqual((await sync(run).expect(200)).body.items, []);
+  await ack(run).expect(200);
   await req("delete", root + "/settings/device", session).expect(204);
   await sync(run).expect(401);
 });
