@@ -29,7 +29,9 @@ export function reminderPlan(week, item, tactic, binding, today, active) {
   const id = binding.id;
   const label =
     item && tactic
-      ? tactic.title + " · " + occurrenceLabel(item, week.state.occurrences)
+      ? (tactic.title.trim() || tactic.condition.trim() || "실행") +
+        " · " +
+        occurrenceLabel(item, week.state.occurrences)
       : "";
   const context = [
     tactic?.goalTitle,
@@ -53,7 +55,9 @@ export function reminderPlan(week, item, tactic, binding, today, active) {
         " " +
         Number(completed) +
         "]",
-      ...context,
+      ...context.map((line) =>
+        line.replace(/^\[(\/?TwelveWeek)(?=[ \]])/gim, "［$1"),
+      ),
       "[/TwelveWeek]",
     ].join("\n"),
   };

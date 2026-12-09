@@ -10,21 +10,23 @@ const hash = (text) => createHash("sha256").update(text).digest("hex");
 const error = (status, message) =>
   Object.assign(new Error(message), { status });
 const root = "/api/reminders";
+const uuid = z.uuid().transform((id) => id.toLowerCase());
 const checkedTime = z.union([z.iso.datetime({ offset: true }), z.literal("")]);
 const observation = z.object({
-  id: z.uuid(),
+  id: uuid,
   revision: z.string().regex(/^[1-9]\d{0,15}$/),
   completed: z.boolean(),
   checkedAt: checkedTime,
   baseDone: z.boolean(),
 });
 const syncInput = z.object({
-  run: z.uuid(),
+  run: uuid,
   items: z.array(observation).max(10000),
+  withdrawn: z.array(observation).max(10000).default([]),
 });
 const ackInput = z.object({
-  run: z.uuid(),
-  materialized: z.array(z.uuid()).max(10000),
+  run: uuid,
+  materialized: z.array(uuid).max(10000),
 });
 const resolveInput = z.discriminatedUnion("action", [
   z.object({ action: z.literal("dismiss") }),
@@ -150,7 +152,7 @@ async function saveCheck(db, r, executedAt, now) {
   r.binding.revision = String(BigInt(r.binding.revision) + 1n);
 }
 
-async function receive(db, r, obs, now) {
+async function receive(db, r, obs, now, receiptOnly = false) {
   const at = obs.checkedAt ? new Date(obs.checkedAt).toISOString() : null;
   const key = hash(JSON.stringify([obs.revision, at]));
   const old = (
@@ -160,6 +162,7 @@ async function receive(db, r, obs, now) {
     )
   ).rows[0];
   if (old) return old.resolved_at ? "resolved" : old.result;
+  if (receiptOnly) return "withdrawn";
   let reason = null,
     result = "applied";
   if (r.displayItem?.completed) result = "already";
@@ -177,8 +180,16 @@ async function receive(db, r, obs, now) {
     }
   }
   if (reason) result = "review";
+  const exported =
+    reason &&
+    (
+      await db.query(
+        "SELECT title,planned_date FROM reminder_exports WHERE binding_id=$1 AND revision=$2",
+        [obs.id, obs.revision],
+      )
+    ).rows[0];
   await db.query(
-    "INSERT INTO reminder_receipts(binding_id,event_key,revision,checked_at,result,reason,title) VALUES($1,$2,$3,$4,$5,$6,$7)",
+    "INSERT INTO reminder_receipts(binding_id,event_key,revision,checked_at,result,reason,title,planned_date) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
     [
       obs.id,
       key,
@@ -186,7 +197,8 @@ async function receive(db, r, obs, now) {
       at,
       result,
       reason,
-      r.tactic?.title || "보관된 회차",
+      exported?.title || r.tactic?.title || "보관된 회차",
+      exported?.planned_date ?? r.displayItem?.date ?? null,
     ],
   );
   return result;
@@ -242,6 +254,14 @@ export function mountReminderDevices(app, { pool, now, rateLimits }) {
         if (r && obs.completed && !obs.baseDone)
           results.push({ id: obs.id, result: await receive(db, r, obs, now) });
       }
+      for (const obs of input.withdrawn) {
+        const r = records.get(obs.id);
+        if (r)
+          results.push({
+            id: obs.id,
+            result: await receive(db, r, obs, now, true),
+          });
+      }
       const pending = new Set(
         (
           await db.query(
@@ -264,6 +284,17 @@ export function mountReminderDevices(app, { pool, now, rateLimits }) {
         if (pending.has(b.id) || seen.get(b.id) > 1) continue;
         if (!seen.has(b.id) && (b.materialized || p.archive)) continue;
         items.push(p);
+      }
+      if (items.length) {
+        await db.query(
+          "INSERT INTO reminder_exports(binding_id,revision,planned_date,title) SELECT * FROM unnest($1::uuid[],$2::bigint[],$3::date[],$4::text[]) ON CONFLICT DO NOTHING",
+          [
+            items.map((p) => p.id),
+            items.map((p) => p.revision),
+            items.map((p) => records.get(p.id).displayItem?.date ?? null),
+            items.map((p) => p.title),
+          ],
+        );
       }
       // The client only submits IDs bearing this paired profile's marker.
       const retired = [...seen.keys()].filter((id) => !records.has(id));
@@ -306,7 +337,7 @@ export function mountReminderSettings(app, { pool, now }) {
     ).rows[0];
     const reviews = (
       await pool.query(
-        "SELECT e.binding_id AS id,e.event_key AS key,e.title,e.checked_at,e.reason,b.week,b.cycle_id FROM reminder_receipts e JOIN reminder_bindings b ON b.id=e.binding_id WHERE b.profile_id=$1 AND result='review' AND resolved_at IS NULL ORDER BY checked_at NULLS LAST",
+        "SELECT e.binding_id AS id,e.event_key AS key,e.title,e.planned_date,e.checked_at,e.reason,b.week,b.cycle_id FROM reminder_receipts e JOIN reminder_bindings b ON b.id=e.binding_id WHERE b.profile_id=$1 AND result='review' AND resolved_at IS NULL ORDER BY checked_at NULLS LAST",
         [req.profile.id],
       )
     ).rows;
@@ -339,7 +370,7 @@ export function mountReminderSettings(app, { pool, now }) {
     res.json({ ok: true });
   });
   app.post(root + "/settings/reviews/:id/:key", async (req, res) => {
-    const id = z.uuid().parse(req.params.id),
+    const id = uuid.parse(req.params.id),
       key = z
         .string()
         .regex(/^[a-f0-9]{64}$/)

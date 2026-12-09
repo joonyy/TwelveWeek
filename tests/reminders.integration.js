@@ -73,8 +73,12 @@ test("Apple Reminders pairing, offline observations, scope, conflicts and recove
     cycle,
     JSON.stringify(state),
   ]);
-  const sync = (run, items = []) =>
-    req("post", root + "/sync", token, { run, items });
+  const sync = (run, items = [], withdrawn = []) =>
+    req("post", root + "/sync", token, {
+      run: run.toUpperCase(),
+      items,
+      withdrawn,
+    });
   const ack = (run, materialized = []) =>
     req("post", root + "/ack", token, { run, materialized });
   let run = randomUUID();
@@ -92,7 +96,7 @@ test("Apple Reminders pairing, offline observations, scope, conflicts and recove
     first.find((i) => i.title.endsWith(n)),
   );
   const obs = (p, checkedAt) => ({
-    id: p.id,
+    id: p.id.toUpperCase(),
     revision: p.revision,
     completed: true,
     baseDone: false,
@@ -102,6 +106,8 @@ test("Apple Reminders pairing, offline observations, scope, conflicts and recove
     late = "2026-12-09T07:10:00+09:00";
   run = randomUUID();
   const observations = [obs(a, correct), obs(b, late)];
+  const canceled = await sync(run, [], [obs(c, correct)]).expect(200);
+  assert.equal(canceled.body.results[0].result, "withdrawn");
   assert.deepEqual(
     (await sync(run, observations).expect(200)).body.results.map(
       (r) => r.result,
@@ -130,6 +136,7 @@ test("Apple Reminders pairing, offline observations, scope, conflicts and recove
   const [review] = (await req("get", root + "/settings", session).expect(200))
     .body.reviews;
   assert.equal(review.id, b.id);
+  assert.equal(review.planned_date, "2026-12-08");
   const resolve = root + "/settings/reviews/" + review.id + "/" + review.key;
   await req("post", resolve, session, {
     action: "correct",
