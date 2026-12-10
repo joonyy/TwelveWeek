@@ -1258,6 +1258,17 @@ test("daily ring shows details, draws time, sounds focus and rest alarms, and wa
   page.on("pageerror", (e) => errors.push(e.message));
   const { getWeek } = await setup(page, request, "원형 드래그와 타이머 검증");
   const wheel = page.getByRole("region", { name: "하루 원형 시간표" });
+  const audioContextCount = () =>
+    page.evaluate(() => window.__timerAudio.contexts.length);
+  await expect(wheel).toBeVisible();
+  expect(await audioContextCount()).toBe(0);
+  await page
+    .getByRole("button", { name: "비전과 2주 계획", exact: true })
+    .click();
+  await expect(wheel).toHaveCount(0);
+  await page.getByRole("button", { name: "실행과 평가", exact: true }).click();
+  await expect(wheel).toBeVisible();
+  expect(await audioContextCount()).toBe(0);
   const reference = wheel.getByRole("img", {
     name: "모범 집중 블록 · 09:00 · 120분 모범 주간",
     exact: true,
@@ -1370,6 +1381,8 @@ test("daily ring shows details, draws time, sounds focus and rest alarms, and wa
   await page.reload();
 
   await expect(timer.getByRole("timer")).toHaveText("24:59");
+  expect(await audioContextCount()).toBe(0);
+  await expect(timer).toContainText("종료음을 들으려면");
   await timer.getByRole("button", { name: "일시정지", exact: true }).click();
   await page.clock.setFixedTime(new Date("2026-10-07T14:30:05+09:00"));
   await expect(timer.getByRole("timer")).toHaveText("24:59");
@@ -1378,7 +1391,9 @@ test("daily ring shows details, draws time, sounds focus and rest alarms, and wa
   await timer
     .getByRole("button", { name: "긴 휴식 10분", exact: true })
     .click();
+  expect(await audioContextCount()).toBe(0);
   await timer.getByRole("button", { name: "시작", exact: true }).click();
+  expect(await audioContextCount()).toBe(1);
   await page.clock.setFixedTime(new Date("2026-10-07T14:40:06+09:00"));
   await expect(timer.getByRole("timer")).toHaveText("00:00");
   await expect(timer.getByRole("status")).toHaveText(
@@ -2760,9 +2775,11 @@ test("an expired legacy timer restores its finished phase and offers sound activ
   const cycle = await fixture.getCycle();
   await page.addInitScript(() => {
     const NativeAudio = window.AudioContext;
+    window.__timerContextCount = 0;
     window.AudioContext = class extends NativeAudio {
       constructor(...args) {
         super(...args);
+        window.__timerContextCount++;
         void this.suspend();
       }
       resume() {
@@ -2795,9 +2812,11 @@ test("an expired legacy timer restores its finished phase and offers sound activ
   await expect(
     timer.getByRole("button", { name: "알람 소리 켜기", exact: true }),
   ).toBeVisible();
+  expect(await page.evaluate(() => window.__timerContextCount)).toBe(0);
   await timer
     .getByRole("button", { name: "알람 소리 켜기", exact: true })
     .click();
+  expect(await page.evaluate(() => window.__timerContextCount)).toBe(1);
   await expect(timer.getByRole("timer")).toHaveText("00:00");
   await timer.getByRole("button", { name: "알람 끄기", exact: true }).click();
   const saved = await page.evaluate(
