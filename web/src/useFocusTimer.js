@@ -46,7 +46,6 @@ export function useFocusTimer(storageKey) {
   useEffect(() => {
     const sound = createTimerAlarm(setAudioReady);
     alarm.current = sound;
-    sound.prepare();
     return () => {
       sound.dispose();
       alarm.current = null;
@@ -101,7 +100,7 @@ export function useFocusTimer(storageKey) {
     audioReady,
     toggle() {
       const at = Date.now();
-      arm();
+      if (!timer.running && timer.finishedAt == null) arm();
       setNow(at);
       setTimer((previous) => {
         const current = advanceFocusTimer(previous, at);

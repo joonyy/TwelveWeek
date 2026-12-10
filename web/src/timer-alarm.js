@@ -33,7 +33,7 @@ export function playTimerChime(context) {
 export function createTimerAlarm(onReady) {
   let context, interval, cancelChime;
   const ready = () => context?.state === "running";
-  function prepare() {
+  async function enable() {
     if (!context) {
       const Audio = globalThis.AudioContext ?? globalThis.webkitAudioContext;
       if (!Audio) return false;
@@ -44,12 +44,6 @@ export function createTimerAlarm(onReady) {
         return false;
       }
     }
-    onReady(ready());
-    return ready();
-  }
-  async function enable() {
-    prepare();
-    if (!context) return false;
     try {
       await context.resume();
     } catch {
@@ -69,7 +63,6 @@ export function createTimerAlarm(onReady) {
     cancelChime = null;
   }
   return {
-    prepare,
     enable,
     ring() {
       stop();

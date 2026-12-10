@@ -150,8 +150,9 @@ export default function FocusTimer() {
         </p>
       )}
       <small>
-        집중·휴식이 끝나면 알람이 울리고 00:00에서 기다립니다. 다음 시간은 직접
-        시작하세요.
+        {timer.running && !audioReady
+          ? "종료음을 들으려면 ‘알람 소리 확인’을 눌러주세요. 남은 시간은 계속 줄어듭니다."
+          : "집중·휴식이 끝나면 00:00에서 기다립니다. 다음 시간은 직접 시작하세요."}
       </small>
     </section>
   );
