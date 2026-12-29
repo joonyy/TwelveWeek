@@ -30,6 +30,7 @@ import {
   KeyRound,
 } from "lucide-react";
 import { api, token } from "./api.js";
+import { isTemporaryStartupError, loadWithStartupRetry } from "./startup.js";
 import {
   activateSession,
   currentSessionProfileId,
@@ -270,6 +271,10 @@ export default function App() {
   const navigationEpoch = useRef(0);
   const [profile, setProfile] = useState(null),
     [ready, setReady] = useState(false),
+    [startupAttempt, setStartupAttempt] = useState(0),
+    [startupWaiting, setStartupWaiting] = useState(false),
+    [startupFailed, setStartupFailed] = useState(false),
+    [initialProfiles, setInitialProfiles] = useState(null),
     [cycle, setCycle] = useState(null),
     [view, setView] = useState("plan"),
     [error, setError] = useState(""),
@@ -324,36 +329,81 @@ export default function App() {
     }
   }
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const existingToken = token();
     (async () => {
-      const existingToken = token();
-      if (existingToken) {
-        await run(async () => {
-          const me = await api("/me", { authToken: existingToken });
-          activateSession({ token: existingToken, profile: me.profile });
-          setProfile(me.profile);
-          const saved = readNavigation();
-          if (saved.cycle && !connectionRequest()) {
-            try {
-              const c = await api(`/cycles/${saved.cycle}`);
-              setCycle(c);
-              setView(c.status === "draft" ? "plan" : saved.view || "week");
-            } catch (e) {
-              if (e.status === 404) clearNavigation();
-              else {
-                setRestoreError(`이전 화면을 복원하지 못했어요. ${e.message}`);
-                throw e;
+      try {
+        const startup = await loadWithStartupRetry(
+          async () => {
+            if (existingToken) {
+              try {
+                const auth = { authToken: existingToken, signal };
+                const { profile } = await api("/me", auth);
+                const saved = readNavigation();
+                if (!saved.cycle || connectionRequest()) return { profile };
+                try {
+                  const cycle = await api(`/cycles/${saved.cycle}`, auth);
+                  return { profile, cycle, view: saved.view };
+                } catch (e) {
+                  if (e.status === 401 || isTemporaryStartupError(e)) throw e;
+                  if (e.status === 404) return { profile, missingCycle: true };
+                  return { profile, restoreError: e.message };
+                }
+              } catch (e) {
+                if (e.status !== 401) throw e;
               }
             }
+            return {
+              profiles: await api("/profiles", { authToken: null, signal }),
+            };
+          },
+          {
+            signal,
+            onRetry: () => setStartupWaiting(true),
+          },
+        );
+        if (signal.aborted) return;
+        // Session selection may have changed in another tab while connecting.
+        if (token() !== existingToken) {
+          setStartupAttempt((attempt) => attempt + 1);
+          return;
+        }
+        if (startup.profile) {
+          activateSession({ token: existingToken, profile: startup.profile });
+          setProfile(startup.profile);
+          if (startup.cycle) {
+            setCycle(startup.cycle);
+            setView(
+              startup.cycle.status === "draft"
+                ? "plan"
+                : startup.view || "week",
+            );
+          } else if (startup.missingCycle) clearNavigation();
+          else if (startup.restoreError)
+            setRestoreError(
+              `이전 화면을 복원하지 못했어요. ${startup.restoreError}`,
+            );
+        } else {
+          setInitialProfiles(startup.profiles);
+          if (existingToken) {
+            forgetCurrentSession();
+            setError(
+              "로그인이 만료됐어요. 계정을 선택하고 다시 로그인해주세요.",
+            );
           }
-        });
-      } else clearNavigation();
-      if (location.pathname === "/today" && currentSessionProfileId()) {
-        location.replace("/today");
-        return;
+        }
+        if (location.pathname === "/today" && currentSessionProfileId()) {
+          location.replace("/today");
+          return;
+        }
+        setReady(true);
+      } catch {
+        if (!signal.aborted) setStartupFailed(true);
       }
-      setReady(true);
     })();
-  }, []);
+    return () => controller.abort();
+  }, [startupAttempt]);
   useEffect(() => {
     if (ready && !profile) clearNavigation();
     else if (ready && profile && cycle && !aiAuthorization)
@@ -402,7 +452,31 @@ export default function App() {
     setCycle(null);
     setPasswordSettings(false);
   };
-  if (!ready) return <div className="loading">나의 12주를 불러오는 중…</div>;
+  if (!ready)
+    return (
+      <main className="loading startup">
+        {startupFailed ? (
+          <>
+            <p role="alert">서버에 연결하지 못했어요.</p>
+            <Button
+              onClick={() => {
+                setStartupFailed(false);
+                setStartupWaiting(false);
+                setStartupAttempt((attempt) => attempt + 1);
+              }}
+            >
+              다시 연결
+            </Button>
+          </>
+        ) : (
+          <p role="status">
+            {startupWaiting
+              ? "서버에 다시 연결하는 중… 연결되면 이 화면이 자동으로 열려요."
+              : "나의 12주를 불러오는 중…"}
+          </p>
+        )}
+      </main>
+    );
   return (
     <>
       <div className="app-shell">
@@ -545,7 +619,9 @@ export default function App() {
           )}
           {!profile ? (
             <Entry
+              initialProfiles={initialProfiles}
               onLogin={(loggedIn) => {
+                setInitialProfiles(null);
                 if (location.pathname === "/today") location.replace("/today");
                 else setProfile(loggedIn);
               }}
@@ -654,21 +730,21 @@ export default function App() {
   );
 }
 
-function Entry({ onLogin, run, busy }) {
-  const [profiles, setProfiles] = useState([]),
+function Entry({ initialProfiles, onLogin, run, busy }) {
+  const [profiles, setProfiles] = useState(initialProfiles || []),
     [name, setName] = useState(""),
     [newPassword, setNewPassword] = useState(""),
     [selected, setSelected] = useState(null),
     [password, setPassword] = useState(""),
     [loginError, setLoginError] = useState(""),
-    [entryReady, setEntryReady] = useState(false);
+    [entryReady, setEntryReady] = useState(initialProfiles !== null);
   const loadEntry = () =>
     run(async () => {
       setProfiles(await api("/profiles"));
       setEntryReady(true);
     });
   useEffect(() => {
-    loadEntry();
+    if (initialProfiles === null) loadEntry();
   }, []);
   const enter = (e) => {
     e.preventDefault();
