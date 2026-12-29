@@ -6,7 +6,7 @@ export function token() {
 }
 export async function api(
   path,
-  { method = "GET", body, blob = false, authToken = token() } = {},
+  { method = "GET", body, blob = false, authToken = token(), signal } = {},
 ) {
   // During a rolling deploy the new web bundle can reach the old API briefly.
   // Do not let an older plan schema silently strip template definitions.
@@ -33,7 +33,7 @@ export async function api(
       : /\/calendar\//.test(path)
         ? 90000
         : 30000;
-    return await withRequestDeadline(async (signal) => {
+    return await withRequestDeadline(async (deadlineSignal) => {
       const response = await fetch(`${base}/api${path}`, {
         method,
         headers: {
@@ -41,7 +41,9 @@ export async function api(
           ...(body ? { "Content-Type": "application/json" } : {}),
         },
         body: body ? JSON.stringify(body) : undefined,
-        signal,
+        signal: signal
+          ? AbortSignal.any([signal, deadlineSignal])
+          : deadlineSignal,
       });
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));

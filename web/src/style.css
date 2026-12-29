@@ -1420,6 +1420,12 @@ main {
   color: #829870;
   font-size: 13px;
 }
+.startup {
+  color: #3e5547;
+}
+.startup p {
+  margin: 0 0 16px;
+}
 .empty-inline {
   text-align: center;
   color: #9daf8f;

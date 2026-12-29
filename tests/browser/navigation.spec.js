@@ -133,7 +133,7 @@ test("refresh resumes execution week, date, tabs and goal planning without writi
   expect(errors).toEqual([]);
 });
 
-test("invalid, inaccessible and expired navigation is safe and temporary failures retain the address", async ({
+test("invalid, inaccessible and expired navigation is safe and restore errors retain the address", async ({
   page,
   request,
 }) => {
@@ -149,7 +149,7 @@ test("invalid, inaccessible and expired navigation is safe and temporary failure
   const resumeUrl = page.url();
   await page.route(`**/api/cycles/${cycle.id}`, (route) =>
     route.fulfill({
-      status: 503,
+      status: 403,
       contentType: "application/json",
       body: JSON.stringify({ error: "연결 실패 시험" }),
     }),
@@ -183,6 +183,104 @@ test("invalid, inaccessible and expired navigation is safe and temporary failure
     page.getByRole("heading", { name: "유저를 선택하세요.", exact: true }),
   ).toBeVisible();
   expect(new URL(page.url()).hash).toBe("");
+});
+
+test("cold startup reconnects and restores the selected date without sending writes", async ({
+  page,
+  request,
+}) => {
+  await fixture(page, request, "연결 복구");
+  await page.getByLabel("주차 선택").selectOption("2");
+  await page.locator(".day-strip button").nth(4).click();
+  const resumeUrl = page.url();
+  const writes = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/") && r.method() !== "GET") writes.push(r.url());
+  });
+  let meRequests = 0;
+  await page.route("**/api/me", (route) =>
+    ++meRequests === 1 ? route.abort("failed") : route.continue(),
+  );
+  let probes = 0;
+  await page.route("**/api/health", (route) => {
+    expect(route.request().headers().authorization).toBeUndefined();
+    return ++probes === 1 ? route.fulfill({ status: 429 }) : route.continue();
+  });
+
+  await page.clock.install();
+  await page.reload();
+  await expect(page.getByRole("status")).toContainText("다시 연결하는 중");
+  await expect(page).toHaveURL(resumeUrl);
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(1000);
+      return probes;
+    })
+    .toBe(2);
+  await expect(
+    page.getByRole("heading", { name: "10.16의 실행", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel("주차 선택")).toHaveValue("2");
+  await expect(page).toHaveURL(resumeUrl);
+  expect(meRequests).toBe(2);
+  expect(writes).toEqual([]);
+});
+
+test("a prolonged outage offers manual reconnect without losing the target screen", async ({
+  page,
+  request,
+}) => {
+  const { cycle } = await fixture(page, request, "수동 연결 복구");
+  const resumeUrl = page.url();
+  await page.route(`**/api/cycles/${cycle.id}`, (route) =>
+    route.fulfill({ status: 503 }),
+  );
+  let probes = 0;
+  await page.route("**/api/health", (route) => {
+    probes++;
+    return route.fulfill({ status: 503 });
+  });
+
+  await page.clock.install();
+  await page.reload();
+  await expect(page.getByRole("status")).toContainText("다시 연결하는 중");
+  const retry = page.getByRole("button", { name: "다시 연결" });
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(30000);
+      return retry.isVisible();
+    })
+    .toBe(true);
+  expect(probes).toBe(4);
+  await expect(page).toHaveURL(resumeUrl);
+  await page.unroute(`**/api/cycles/${cycle.id}`);
+  await page.unroute("**/api/health");
+  await retry.click();
+  await expect(
+    page.getByRole("heading", { name: "10.7의 실행", exact: true }),
+  ).toBeVisible();
+  await expect(page).toHaveURL(resumeUrl);
+});
+
+test("an expired startup session prompts for login without probing readiness", async ({
+  page,
+  request,
+}) => {
+  const { headers, base, profile } = await fixture(page, request, "접속 만료");
+  const response = await request.delete(base + "/sessions/current", {
+    headers,
+  });
+  expect(response.status()).toBe(204);
+  const probes = [];
+  await page.route("**/api/health", (route) => {
+    probes.push(route.request().url());
+    return route.continue();
+  });
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText("로그인이 만료됐어요");
+  await page.getByRole("button", { name: new RegExp(profile.name) }).click();
+  await expect(page.getByLabel("비밀번호", { exact: true })).toBeVisible();
+  expect(probes).toEqual([]);
 });
 
 test("weekly review corrects a held phone check without losing the open review draft", async ({
