@@ -5,6 +5,7 @@ test("eleven-week setup, execution navigation and reflection follow the chosen p
 }) => {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  await page.clock.setFixedTime(new Date("2026-10-07T12:00:00+09:00"));
   await page.goto("/");
   await page.getByLabel("새 유저 이름").fill("11주 기간 검증");
   await page.getByLabel("새 유저 비밀번호").fill("test-password");
